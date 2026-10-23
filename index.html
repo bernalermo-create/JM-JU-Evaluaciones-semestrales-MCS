@@ -1349,6 +1349,21 @@ let FIREBASE_CONFIG=(function(){
 function hasFirebaseConfig(){return !!(FIREBASE_CONFIG&&FIREBASE_CONFIG.databaseURL);}
 
 let _fbDb=null,_fbListenerAttached=false,_fbPendingRemote=null;
+// _fbHasData: Firebase ya entregó (aunque vacío) su primer valor sin error.
+// Mientras sea false NO se envía nada a Firebase ni a Sheets: lo que hay en
+// pantalla puede ser una copia atrasada (p.ej. respaldo de Sheets) y enviarla
+// pisaría los datos buenos.
+let _fbHasData=false;
+function _fbAlert(msg){
+  let b=document.getElementById('fb-alert');
+  if(!b){
+    b=document.createElement('div');b.id='fb-alert';
+    b.style.cssText='position:fixed;top:0;left:0;right:0;z-index:99999;background:#b91c1c;color:#fff;padding:.7rem 1rem;font:600 .85rem system-ui,sans-serif;text-align:center;box-shadow:0 2px 12px rgba(0,0,0,.5)';
+    document.body.appendChild(b);
+  }
+  b.textContent='⛔ FIREBASE NO RESPONDE — lo que ves puede ser una copia ATRASADA y NO se guardará nada. No edites. '+(msg?'('+msg+') ':'')+'Avisa al administrador.';
+}
+function _fbAlertHide(){document.getElementById('fb-alert')?.remove();}
 
 function _fbInit(){
   if(!hasFirebaseConfig())return false;
@@ -1458,6 +1473,7 @@ function startFirebaseSync(){
   });
 
   _fbDb.ref('ps_index').on('value',snap=>{
+    _fbHasData=true;_fbAlertHide();
     const remote=snap.val();
     if(!remote||!remote.grados){_syncLog('firebase: sin datos todavía en el servidor');return;}
     _syncLog('firebase: cambio recibido (push del servidor)');
@@ -1474,7 +1490,11 @@ function startFirebaseSync(){
   },err=>{
     console.error('[Firebase] error de escucha:', err);
     _syncLog('firebase: ERROR de conexión — '+err.message);
+    _fbHasData=false;_fbListenerAttached=false;
+    _fbAlert(err.message);
     syncBadge('err','Firebase: '+err.message);
+    // El error cancela la escucha: se reintenta sola hasta que vuelva.
+    setTimeout(()=>{ if(!_fbListenerAttached)startFirebaseSync(); },15000);
   });
 }
 
@@ -1484,6 +1504,7 @@ function startFirebaseSync(){
 // margen para no enviar tecla por tecla).
 async function _fbPush(){
   if(!_fbInit()){syncBadge('off','Firebase sin configurar');return;}
+  if(!_fbHasData){_fbAlert('sin conexión con la base');_syncLog('firebase push BLOQUEADO — aún no se recibió el valor del servidor');return;}
   const h=idxHash();
   if(h===_lastIdxHash)return; // nada nuevo que enviar
   syncBadge('syncing','Guardando...');
@@ -1578,6 +1599,7 @@ async function idxSyncLoad(){
 async function idxSyncPush(silent=false){
   if(!_syncEnabled)return;
   if(!hasGasUrl()){syncBadge('off','Sin configurar');return;}
+  if(hasFirebaseConfig()&&!_fbHasData){_syncLog('sheets push BLOQUEADO — Firebase sin datos confiables');return;}
   if(_pushInProgress)return; // ya hay un envío en curso: no dupliques la petición
   const h=idxHash();
   if(h===_lastIdxHash)return;
