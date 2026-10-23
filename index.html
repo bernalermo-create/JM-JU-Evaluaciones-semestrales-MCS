@@ -1354,6 +1354,10 @@ let _fbDb=null,_fbListenerAttached=false,_fbPendingRemote=null;
 // pantalla puede ser una copia atrasada (p.ej. respaldo de Sheets) y enviarla
 // pisaría los datos buenos.
 let _fbHasData=false;
+// _fbApplied: lo que hay en pantalla YA viene de Firebase (o Firebase está vacío).
+// Si se mostró el respaldo de Sheets mientras tanto, no se permite guardar hasta
+// que el valor de Firebase se haya aplicado.
+let _fbApplied=false;
 function _fbAlert(msg){
   let b=document.getElementById('fb-alert');
   if(!b){
@@ -1443,6 +1447,7 @@ async function importSheetsToFirebase(){
 function _fbApplyRemote(remote){
   if(!remote||!remote.grados)return;
   IDX=remote;
+  _fbApplied=true;
   _lastIdxHash=idxHash();
   _refreshCurrentScreen();
   const t=new Date().toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit'});
@@ -1461,6 +1466,8 @@ function startFirebaseSync(){
   if(_fbListenerAttached)return;
   _fbListenerAttached=true;
 
+  setInterval(()=>{ if(_fbPendingRemote&&_safeToRefresh()){ _fbApplyRemote(_fbPendingRemote); _fbPendingRemote=null; } },2000);
+
   _fbDb.ref('.info/connected').on('value',snap=>{
     if(snap.val()===true){
       _syncLog('firebase: CONECTADO (en vivo)');
@@ -1475,7 +1482,7 @@ function startFirebaseSync(){
   _fbDb.ref('ps_index').on('value',snap=>{
     _fbHasData=true;_fbAlertHide();
     const remote=snap.val();
-    if(!remote||!remote.grados){_syncLog('firebase: sin datos todavía en el servidor');return;}
+    if(!remote||!remote.grados){_fbApplied=true;_syncLog('firebase: sin datos todavía en el servidor');return;}
     _syncLog('firebase: cambio recibido (push del servidor)');
     if(_safeToRefresh()){
       _fbApplyRemote(remote);
@@ -1504,7 +1511,7 @@ function startFirebaseSync(){
 // margen para no enviar tecla por tecla).
 async function _fbPush(){
   if(!_fbInit()){syncBadge('off','Firebase sin configurar');return;}
-  if(!_fbHasData){_fbAlert('sin conexión con la base');_syncLog('firebase push BLOQUEADO — aún no se recibió el valor del servidor');return;}
+  if(!_fbHasData||!_fbApplied){if(!_fbHasData)_fbAlert('sin conexión con la base');_syncLog('firebase push BLOQUEADO — aún no se recibió el valor del servidor');return;}
   const h=idxHash();
   if(h===_lastIdxHash)return; // nada nuevo que enviar
   syncBadge('syncing','Guardando...');
@@ -1599,7 +1606,7 @@ async function idxSyncLoad(){
 async function idxSyncPush(silent=false){
   if(!_syncEnabled)return;
   if(!hasGasUrl()){syncBadge('off','Sin configurar');return;}
-  if(hasFirebaseConfig()&&!_fbHasData){_syncLog('sheets push BLOQUEADO — Firebase sin datos confiables');return;}
+  if(hasFirebaseConfig()&&(!_fbHasData||!_fbApplied)){_syncLog('sheets push BLOQUEADO — Firebase sin datos confiables');return;}
   if(_pushInProgress)return; // ya hay un envío en curso: no dupliques la petición
   const h=idxHash();
   if(h===_lastIdxHash)return;
@@ -3843,6 +3850,7 @@ async function init(){
       const remote=await idxSyncLoad();
       if(remote){
         IDX=remote;
+        _lastIdxHash=idxHash(); // lo cargado no es 'sin enviar': así el valor de Firebase sí se aplica
         // Si Firebase está configurado pero todavía no tenía datos, se
         // aprovecha para sembrarlo con lo que había en Sheets.
         if(hasFirebaseConfig()&&_fbDb){
